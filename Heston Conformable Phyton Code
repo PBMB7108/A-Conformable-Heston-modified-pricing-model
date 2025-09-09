@@ -1,0 +1,206 @@
+import os
+import numpy as np
+import pandas as pd
+from openpyxl import load_workbook
+from datetime import datetime
+from scipy.integrate import quad
+
+def exp_safe(x):
+    try:
+        return np.exp(x)
+    except OverflowError:
+        return np.exp(np.sign(x) * 700)
+
+phi_max = 100
+
+def funcion_caracteristica(phi, j, x, vbar, sbar, v, S, K, r, tau, a, sigma, rho, alpha, beta):
+    uj = 0.5 if j == 1 else -0.5
+    bj = rho * sigma * (2 - j)
+    A = 0.5 * sigma**2 * v**(2 - 2 * beta)
+    B = -bj * (1 - beta) * v**(2 - 2 * beta) + rho * sigma * sbar * v**(1 - beta) * S**(-alpha) * 1j * phi
+    C = vbar**2 * sbar**2 * S**(-2 * alpha) * (-0.5 * phi**2 + 1j * phi * uj * alpha / 2)
+    delta = B**2 - 4 * A * C
+    sqrt_delta = np.sqrt(delta + 0j)
+    lambda1 = (B + sqrt_delta) / 2
+    lambda2 = (B - sqrt_delta) / 2
+    c1, c2 = lambda2, -lambda1
+    y_tau = c1 * np.exp(lambda1 * tau) + c2 * np.exp(lambda2 * tau)
+    y_tau_prime = c1 * lambda1 * np.exp(lambda1 * tau) + c2 * lambda2 * np.exp(lambda2 * tau)
+    Dj = -y_tau_prime / (A * y_tau)
+    integral_log = np.log(y_tau / (c1 + c2))
+    Cj = 1j * phi * r * sbar * S**(-alpha) * tau - (a * (1 - beta) * v**(2 - 2 * beta) / A) * integral_log
+    return exp_safe(Cj + Dj * vbar + 1j * phi * x)
+
+def calcular_pj(j, x, vbar, sbar, v, S, K, r, tau, a, sigma, rho, alpha, beta):
+    def integrando(phi):
+        try:
+            f_phi = funcion_caracteristica(phi - 1j * 0.0001, j, x, vbar, sbar, v, S, K, r, tau, a, sigma, rho, alpha, beta)
+            return np.real(np.exp(-1j * phi * np.log(K)) * f_phi / (1j * phi))
+        except:
+            return 0
+    integral, _ = quad(integrando, 1e-5, phi_max, limit=500)
+    return 0.5 + integral / np.pi
+
+def calcular_precio_call(S, v, vbar, a, sigma, r, rho, t, K, alpha, beta):
+    tau = t
+    sbar = S**alpha / alpha
+    x = np.log(S)
+    p1 = calcular_pj(1, x, vbar, sbar, v, S, K, r, tau, a, sigma, rho, alpha, beta)
+    p2 = calcular_pj(2, x, vbar, sbar, v, S, K, r, tau, a, sigma, rho, alpha, beta)
+    precio = sbar * p1 - K * np.exp(-r * tau) * p2
+    return precio, p1, p2
+
+errores = []
+resultados = []
+
+def registrar_error(empresa, hoja, mensaje):
+    errores.append([empresa, hoja, mensaje])
+
+def leer_hoja(ws, empresa):
+    try:
+        params = {}
+        for i in range(2, 11):
+            clave = str(ws[f"E{i}"].value).strip().lower()
+            valor = ws[f"F{i}"].value
+            if clave in ["s0", "v0", "vbar", "a", "vvol", "r", "rho", "t", "k"]:
+                params[clave] = float(valor)
+
+        if len(params) < 9:
+            registrar_error(empresa, ws.title, "Faltan parámetros requeridos.")
+            return
+
+        precio_mercado = None
+        for i in range(2, 20):
+            e_val = ws[f"E{i}"].value
+            if e_val and "precio" in str(e_val).lower() and "mercado" in str(e_val).lower():
+                precio_mercado = ws[f"F{i}"].value
+                break
+
+        if precio_mercado is None:
+            registrar_error(empresa, ws.title, "No se encontró precio de mercado.")
+            return
+
+        alpha, beta = 0.5, 0.5
+        precio, p1, p2 = calcular_precio_call(
+            params["s0"], params["v0"], params["vbar"], params["a"], params["vvol"], params["r"],
+            params["rho"], params["t"], params["k"], alpha, beta
+        )
+
+        # Se guarda aunque sea NaN o negativo, pero se reporta en errores
+        if precio is None or np.isnan(precio) or precio < 0:
+            registrar_error(empresa, ws.title, f"Precio no válido (guardado igual): {precio}")
+
+        resultados.append([
+            empresa, ws.title, params["s0"], params["v0"], params["vbar"], params["a"], params["vvol"],
+            params["r"], params["rho"], params["t"], params["k"], alpha, beta, p1, p2, precio, precio_mercado
+        ])
+    except Exception as e:
+        registrar_error(empresa, ws.title, f"Error inesperado: {e}")
+
+import pandas as pd
+import numpy as np
+from scipy.optimize import minimize
+from datetime import datetime
+from scipy.integrate import quad
+
+phi_max = 100
+
+def exp_safe(x):
+    try:
+        return np.exp(x)
+    except OverflowError:
+        return np.exp(np.sign(x) * 700)
+
+def funcion_caracteristica(phi, j, x, vbar, sbar, v, S, K, r, tau, a, sigma, rho, alpha, beta):
+    uj = 0.5 if j == 1 else -0.5
+    bj = rho * sigma * (2 - j)
+    A = 0.5 * sigma**2 * v**(2 - 2 * beta)
+    B = -bj * (1 - beta) * v**(2 - 2 * beta) + rho * sigma * sbar * v**(1 - beta) * S**(-alpha) * 1j * phi
+    C = vbar**2 * sbar**2 * S**(-2 * alpha) * (-0.5 * phi**2 + 1j * phi * uj * alpha / 2)
+    delta = B**2 - 4 * A * C
+    sqrt_delta = np.sqrt(delta + 0j)
+    lambda1 = (B + sqrt_delta) / 2
+    lambda2 = (B - sqrt_delta) / 2
+    c1, c2 = lambda2, -lambda1
+    y_tau = c1 * np.exp(lambda1 * tau) + c2 * np.exp(lambda2 * tau)
+    y_tau_prime = c1 * lambda1 * np.exp(lambda1 * tau) + c2 * lambda2 * np.exp(lambda2 * tau)
+    Dj = -y_tau_prime / (A * y_tau)
+    integral_log = np.log(y_tau / (c1 + c2))
+    Cj = 1j * phi * r * sbar * S**(-alpha) * tau - (a * (1 - beta) * v**(2 - 2 * beta) / A) * integral_log
+    return exp_safe(Cj + Dj * vbar + 1j * phi * x)
+
+def calcular_pj(j, x, vbar, sbar, v, S, K, r, tau, a, sigma, rho, alpha, beta):
+    def integrando(phi):
+        try:
+            f_phi = funcion_caracteristica(phi - 1j * 1e-4, j, x, vbar, sbar, v, S, K, r, tau,
+                                           a, sigma, rho, alpha, beta)
+            return np.real(np.exp(-1j * phi * np.log(K)) * f_phi / (1j * phi))
+        except:
+            return 0
+    integral = np.trapz([integrando(phi) for phi in np.linspace(1e-5, 100, 1000)])
+    return 0.5 + integral / np.pi
+
+def calcular_precio_call(S, v, vbar, a, sigma, r, rho, t, K, alpha, beta):
+    tau = t
+    sbar = S**alpha / alpha
+    x = np.log(S)
+    p1 = calcular_pj(1, x, vbar, sbar, v, S, K, r, tau, a, sigma, rho, alpha, beta)
+    p2 = calcular_pj(2, x, vbar, sbar, v, S, K, r, tau, a, sigma, rho, alpha, beta)
+    return sbar * p1 - K * np.exp(-r * tau) * p2
+
+def error_cuadratico(params, S, v, vbar, a, sigma, r, rho, t, K, precio_mercado):
+    alpha, beta = params
+    if not (0 < alpha < 1 and 0 < beta < 1):
+        return 1e6
+    try:
+        precio_modelo = calcular_precio_call(S, v, vbar, a, sigma, r, rho, t, K, alpha, beta)
+        return (precio_modelo - precio_mercado)**2
+    except:
+        return 1e6
+
+# === INICIO ===
+df = pd.read_excel("parte1_resultados_temporales.xlsx")
+resultados = []
+errores = []
+
+print(f"🔁 Optimizando {len(df)} hojas...")
+
+for idx, row in df.iterrows():
+    try:
+        empresa = row["Empresa"]
+        hoja = row["Hoja"]
+        S, v, vbar, a, sigma, r, rho = row["S0"], row["V0"], row["VBar"], row["a"], row["vvol"], row["r"], row["rho"]
+        t, K, precio_mercado = row["T"], row["K"], row["Precio Mercado"]
+
+        resultado = minimize(
+            lambda p: error_cuadratico(p, S, v, vbar, a, sigma, r, rho, t, K, precio_mercado),
+            x0=[0.5, 0.5],
+            method="L-BFGS-B",
+            bounds=[(1e-4, 0.9999), (1e-4, 0.9999)],
+            options={"ftol": 1e-12, "gtol": 1e-12}
+        )
+
+        alpha_opt, beta_opt = resultado.x
+        precio_ajustado = calcular_precio_call(S, v, vbar, a, sigma, r, rho, t, K, alpha_opt, beta_opt)
+        error = (precio_ajustado - precio_mercado)**2
+
+        resultados.append([
+            empresa, hoja, alpha_opt, beta_opt, precio_ajustado, precio_mercado, error, K, t
+        ])
+        print(f"✅ {empresa} | {hoja} | α={alpha_opt:.6f}, β={beta_opt:.6f}, Error={error:.2e}")
+
+    except Exception as e:
+        errores.append([row["Empresa"], row["Hoja"], str(e)])
+        print(f"❌ {row['Empresa']} | {row['Hoja']}: {e}")
+
+fecha = datetime.now().strftime("%Y%m%d_%H%M")
+pd.DataFrame(resultados, columns=[
+    "Empresa", "Hoja", "Alpha", "Beta", "Precio Ajustado", "Precio Mercado",
+    "Error Cuadrático", "Strike", "T"
+]).to_excel(f"Optimizaciones_Hoja_a_Hoja_{fecha}.xlsx", index=False)
+
+if errores:
+    pd.DataFrame(errores, columns=["Empresa", "Hoja", "Error"]).to_excel(f"Errores_Optimización_{fecha}.xlsx", index=False)
+
+print("✅ Optimización terminada.")
+
